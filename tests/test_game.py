@@ -1,6 +1,6 @@
 import pytest
 
-from game import Player, State, apply_effect, initial_state, is_terminal, next_states
+from game import Player, State, apply_effect, initial_state, is_terminal, legal_moves, next_states
 
 
 def test_initial_state() -> None:
@@ -391,6 +391,27 @@ def test_next_states_from_initial_state() -> None:
     assert all(player.life == 3 for state in states for player in state.players)
 
 
+def test_legal_moves_preserve_next_states_order() -> None:
+    """动作层应与原有后继状态接口保持一致。"""
+
+    state = initial_state()
+
+    assert [legal_move.next_state for legal_move in legal_moves(state)] == next_states(state)
+
+
+def test_legal_moves_describe_normal_hand_choices() -> None:
+    """普通动作应记录自己的手和被碰的对手手。"""
+
+    moves = [legal_move.move for legal_move in legal_moves(initial_state())]
+
+    assert [(move.own_hand, move.touched_hand, move.touches_self) for move in moves] == [
+        (0, 0, False),
+        (0, 1, False),
+        (1, 0, False),
+        (1, 1, False),
+    ]
+
+
 def test_next_states_includes_self_touch_when_current_player_has_three() -> None:
     """当前玩家有数字 3 时，应额外允许自己左碰右或右碰左。"""
 
@@ -414,6 +435,15 @@ def test_next_states_includes_self_touch_when_current_player_has_three() -> None
         next_state.players[0].hands == (3, 7) and next_state.players[1].life == 2
         for next_state in states
     )
+
+
+def test_legal_moves_describe_self_touch_when_current_player_has_three() -> None:
+    """数字 3 解锁的两个动作应标记为自己碰自己。"""
+
+    state = State(players=(Player((3, 4), life=3), Player((1, 1), life=3)), current_player=0)
+    moves = [legal_move.move for legal_move in legal_moves(state)]
+
+    assert [(move.own_hand, move.touched_hand) for move in moves if move.touches_self] == [(0, 1), (1, 0)]
 
 
 def test_next_states_returns_empty_for_terminal_state() -> None:

@@ -55,6 +55,31 @@ class State:
         _validate_player_index(self.current_player)
 
 
+@dataclass(frozen=True)
+class Move:
+    """描述当前玩家的一次碰数动作。"""
+
+    own_hand: int
+    touched_hand: int
+    touches_self: bool = False
+
+    def __post_init__(self) -> None:
+        """检查动作引用的手是否合法。"""
+
+        _validate_hand_index(self.own_hand)
+        _validate_hand_index(self.touched_hand)
+        if self.touches_self and self.own_hand == self.touched_hand:
+            raise ValueError("a hand cannot touch itself")
+
+
+@dataclass(frozen=True)
+class LegalMove:
+    """将一个可选动作和执行后的局面放在一起。"""
+
+    move: Move
+    next_state: State
+
+
 def initial_state() -> State:
     """创建游戏初始局面。"""
 
@@ -71,7 +96,7 @@ def initial_state() -> State:
 def is_terminal(state: State) -> bool:
     """判断局面是否已经分出胜负。"""
 
-    # 任意一方生命为 0 或生命达到 6，游戏结束。
+    # 任意一方生命为 0 或生命达到胜利值，游戏结束。
     return any(player.life <= LOSE_LIFE or player.life >= WIN_LIFE for player in state.players)
 
 
@@ -124,8 +149,8 @@ def apply_effect(state: State, player: int, digit: int, multiplier: int = 1) -> 
     return _change_max_life(state, 1 - player, -multiplier)
 
 
-def next_states(state: State) -> list[State]:
-    """枚举当前玩家所有合法普通操作后的局面。"""
+def legal_moves(state: State) -> list[LegalMove]:
+    """枚举当前玩家的具体动作及其执行后的局面。"""
 
     # 终局不再生成后继局面。
     if is_terminal(state):
@@ -137,20 +162,52 @@ def next_states(state: State) -> list[State]:
     # 对手用于普通碰数操作。
     opponent = 1 - current
 
-    # 后继局面列表保留重复分支，方便之后统计具体动作。
-    states = []
+    # 动作列表保留结果相同的选项，因为左右手对玩家仍是不同选择。
+    moves = []
 
     # 普通操作：选择自己一只手，碰对方一只手。
     for own_hand in range(HAND_COUNT):
         for opponent_hand in range(HAND_COUNT):
-            states.append(_touch_and_finish_turn(state, current, current, own_hand, opponent, opponent_hand))
+            move = Move(own_hand=own_hand, touched_hand=opponent_hand)
+            moves.append(
+                LegalMove(
+                    move=move,
+                    next_state=_touch_and_finish_turn(
+                        state,
+                        current,
+                        current,
+                        own_hand,
+                        opponent,
+                        opponent_hand,
+                    ),
+                )
+            )
 
     # 如果当前玩家有一只手是 3，可以额外选择左手加右手或右手加左手。
     if 3 in state.players[current].hands:
-        states.append(_touch_and_finish_turn(state, current, current, 0, current, 1))
-        states.append(_touch_and_finish_turn(state, current, current, 1, current, 0))
+        for own_hand, touched_hand in ((0, 1), (1, 0)):
+            move = Move(own_hand=own_hand, touched_hand=touched_hand, touches_self=True)
+            moves.append(
+                LegalMove(
+                    move=move,
+                    next_state=_touch_and_finish_turn(
+                        state,
+                        current,
+                        current,
+                        own_hand,
+                        current,
+                        touched_hand,
+                    ),
+                )
+            )
 
-    return states
+    return moves
+
+
+def next_states(state: State) -> list[State]:
+    """枚举当前玩家所有合法操作后的局面。"""
+
+    return [legal_move.next_state for legal_move in legal_moves(state)]
 
 
 def _touch_and_finish_turn(
@@ -304,7 +361,7 @@ def _change_max_life(state: State, player: int, amount: int) -> State:
     # 取出需要调整生命上限的玩家。
     target = players[player]
 
-    # 生命上限变化后保持在 1-6，避免状态空间无限增长。
+    # 生命上限变化后保持在有效范围内，避免状态空间无限增长。
     next_max_life = min(WIN_LIFE, max(1, target.max_life + amount))
 
     # 当前生命不能超过新的生命上限，满血扣上限时会同步扣血。
