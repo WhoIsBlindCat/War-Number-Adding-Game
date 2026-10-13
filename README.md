@@ -32,6 +32,28 @@ python -m pytest -q
 
 ## 快速使用
 
+直接开始一局本地双人游戏：
+
+```powershell
+python play.py
+```
+
+每回合显示当前玩家的最佳行动（需要本地完整 policy）：
+
+```powershell
+python play.py --advice
+```
+
+在最佳行动之后，再显示双方最优应对的后续 4 步：
+
+```powershell
+python play.py --advice --line 4
+```
+
+游戏中输入操作前的数字进行选择，输入 `z` 可以返回上一局面，输入 `q` 可以退出。局面按照双方玩家面对面的方向显示，因此对方一行按“右手、左手”排列。`--line` 表示当前建议之后的后续步数，必须和 `--advice` 一起使用。策略提示默认读取 `.artifacts/policy_full.pkl`，也可以通过 `--policy` 指定其他策略文件。
+
+## 生成数据
+
 生成一个小规模状态图：
 
 ```powershell
