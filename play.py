@@ -113,26 +113,68 @@ def describe_stat_changes(before: State, after: State, viewer: int) -> list[str]
 def describe_advice(state: State, advice: PolicyAdvice, option_number: int) -> str:
     """生成当前局面的最佳行动提示。"""
 
-    outcome = OUTCOME_NAMES.get(advice.state_outcome, advice.state_outcome)
-    reason = REASON_NAMES.get(advice.reason, advice.reason)
-    distance = describe_terminal_distance(advice)
     move_text = describe_move(state, advice.legal_move)
     return (
-        f"局面：{outcome}；策略：{reason}{distance}\n"
+        f"{describe_position(advice)}\n"
         f"最佳行动：操作 {option_number}"
         f"：{move_text}"
     )
 
 
+def describe_position(advice: PolicyAdvice) -> str:
+    """为单步建议和候选评估生成相同的当前局面摘要。"""
+
+    outcome = OUTCOME_NAMES.get(advice.state_outcome, advice.state_outcome)
+    reason = REASON_NAMES.get(advice.reason, advice.reason)
+    distance = describe_terminal_distance(advice)
+    return f"局面：{outcome}；策略：{reason}{distance}"
+
+
 def describe_terminal_distance(advice: PolicyAdvice) -> str:
     """描述必胜或必败局面在最优对抗下的终局距离。"""
 
-    distance = advice.terminal_distance
-    if advice.state_outcome == "WIN":
+    return describe_distance(advice.state_outcome, advice.terminal_distance)
+
+
+def describe_distance(outcome: str, distance: int | None) -> str:
+    """格式化指定视角的终局距离，和局不显示有限手数。"""
+
+    if outcome == "WIN":
         return f"；终局距离：最短 {distance} 手制胜" if distance is not None else "；终局距离：未知"
-    if advice.state_outcome == "LOSE":
+    if outcome == "LOSE":
         return f"；终局距离：最长 {distance} 手后落败" if distance is not None else "；终局距离：未知"
     return ""
+
+
+def format_candidate_ranking(
+    state: State,
+    advisor: PolicyAdvisor,
+    options: Sequence[LegalMove],
+) -> list[str]:
+    """输出候选排名，保留玩家实际输入的操作编号。"""
+
+    lines = ["候选行动评估："]
+    for rank, item in enumerate(advisor.rank_moves(state, options), start=1):
+        move_text = describe_move(state, item.legal_move)
+        if is_terminal(item.evaluated_state):
+            result_text = "本方获胜" if item.outcome == "WIN" else "本方落败"
+            if item.outcome == "DRAW":
+                result_text = "和局"
+            result_text = f"{result_text}（{item.simulated_plies} 手结束）"
+        else:
+            outcome = OUTCOME_NAMES.get(item.outcome, item.outcome)
+            label = "回应后本方局面" if item.reply is not None else "本方局面"
+            result_text = f"{label}：{outcome}{describe_distance(item.outcome, item.remaining_distance)}"
+        if item.reply is None:
+            reply_text = "直接终局" if is_terminal(item.evaluated_state) else "对手最佳回应未知"
+        else:
+            reply_text = f"对手最佳回应：{describe_move(item.legal_move.next_state, item.reply)}"
+        lines.extend([
+            f"  {rank}. 操作{item.option_number}：{move_text}",
+            f"      {reply_text}",
+            f"      {result_text}",
+        ])
+    return lines
 
 
 def format_policy_line(
@@ -225,11 +267,14 @@ def run_game(
     start_state: State | None = None,
     advisor: PolicyAdvisor | None = None,
     line_plies: int = 0,
+    rank_actions: bool = False,
     input_func: InputFunction = input,
     output_func: OutputFunction = print,
 ) -> State:
     """运行一局本地双人命令行游戏，并返回退出时的局面。"""
 
+    if rank_actions and (advisor is None or line_plies > 0):
+        raise ValueError("candidate ranking requires an advisor and cannot be combined with a policy line")
     state = start_state or initial_state()
     history: list[State] = []
     output_func("Child Game 命令行演示")
@@ -251,7 +296,12 @@ def run_game(
         output_func("")
         if advisor is not None:
             advice = advisor.advice_for(state, options)
-            if advice is None:
+            if rank_actions:
+                output_func(describe_position(advice) if advice is not None else "局面：结果未知")
+                output_func("")
+                for line in format_candidate_ranking(state, advisor, options):
+                    output_func(line)
+            elif advice is None:
                 output_func("最佳行动：当前 policy 中没有可用提示。")
             else:
                 option_number = options.index(advice.legal_move) + 1
@@ -264,7 +314,7 @@ def run_game(
 
         output_func("可选操作：")
         for index, legal_move in enumerate(options, start=1):
-            output_func(f"  {index}. {describe_move(state, legal_move)}")
+            output_func(f"  操作{index}. {describe_move(state, legal_move)}")
 
         output_func("")
         selected = choose_move(options, input_func=input_func, output_func=output_func)
@@ -286,11 +336,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """读取命令行参数。"""
 
     parser = argparse.ArgumentParser(description="Play a local two-player Child Game match.")
-    parser.add_argument("--advice", action="store_true", help="Show the optimal action for each turn.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--advice", action="store_true", help="Show the optimal action for each turn.")
+    modes.add_argument("--rank", action="store_true", help="Rank all actions after the opponent's optimal reply.")
     parser.add_argument(
         "--policy",
         default=".artifacts/policy_full.pkl",
-        help="Policy artifact used by --advice.",
+        help="Policy artifact used by --advice or --rank.",
     )
     parser.add_argument(
         "--line",
@@ -302,6 +354,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.line < 0:
         parser.error("--line must be zero or greater")
+    if args.rank and args.line > 0:
+        parser.error("--rank cannot be combined with --line")
     if args.line > 0 and not args.advice:
         parser.error("--line requires --advice")
     return args
@@ -312,14 +366,14 @@ def main() -> None:
 
     args = parse_args()
     advisor = None
-    if args.advice:
+    if args.advice or args.rank:
         print(f"正在加载策略：{args.policy}")
         try:
             advisor = PolicyAdvisor.from_artifact(args.policy)
         except (OSError, ValueError) as error:
             raise SystemExit(f"无法加载策略：{error}") from error
         print("策略加载完成。")
-    run_game(advisor=advisor, line_plies=args.line)
+    run_game(advisor=advisor, line_plies=args.line, rank_actions=args.rank)
 
 
 if __name__ == "__main__":

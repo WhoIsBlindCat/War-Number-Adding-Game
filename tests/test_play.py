@@ -204,7 +204,7 @@ def test_run_game_separates_display_modules_with_blank_lines() -> None:
 
     state_end = next(index for index, line in enumerate(events) if line.startswith("  本方"))
     advice_index = next(index for index, line in enumerate(events) if line.startswith("局面："))
-    option_end = next(index for index, line in enumerate(events) if line.startswith("  4. "))
+    option_end = next(index for index, line in enumerate(events) if line.startswith("  操作4. "))
     prompt_index = next(index for index, line in enumerate(events) if line.startswith("请选择操作"))
     assert events[state_end + 1] == ""
     assert events[advice_index + 1] == ""
@@ -299,6 +299,54 @@ def test_run_game_explains_win_life_victory() -> None:
 def test_line_argument_requires_advice() -> None:
     with pytest.raises(SystemExit):
         parse_args(["--line", "2"])
+
+
+@pytest.mark.parametrize("arguments", [["--rank", "--line", "4"], ["--rank", "--advice"]])
+def test_rank_mode_rejects_incompatible_arguments(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(arguments)
+
+
+def test_rank_mode_can_be_enabled_without_advice() -> None:
+    args = parse_args(["--rank"])
+
+    assert args.rank
+    assert not args.advice
+
+
+def test_run_game_ranks_moves_and_keeps_input_numbers_after_undo() -> None:
+    state = State(players=(Player((1, 2), life=3), Player((3, 4), life=3)), current_player=0)
+    options = display_moves(state)
+    # 缺失回应的候选保持未知，第二项则可从已有 policy 完成两手评估。
+    after_move = options[1].next_state
+    reply = legal_moves(after_move)[0]
+    advisor = PolicyAdvisor(policy={
+        encode_state(after_move): (
+            encode_state(reply.next_state), "LOSE", "WIN", "LOSE", "delay loss", 3,
+        ),
+    })
+    answers = iter(("1", "z", "q"))
+    output = []
+
+    final_state = run_game(
+        start_state=state, advisor=advisor, rank_actions=True,
+        input_func=lambda _prompt: next(answers), output_func=output.append,
+    )
+
+    assert final_state == state
+    ranking = output.index("候选行动评估：")
+    assert output[ranking - 1] == ""
+    assert output[ranking + 1].startswith("  1. 操作2：用左手(1)碰对方的左手(3)")
+    assert output[ranking + 2].startswith("      对手最佳回应：")
+    assert output[ranking + 3] == "      回应后本方局面：必胜；终局距离：最短 3 手制胜"
+    assert any(line.startswith("  操作1. 用左手(1)碰对方的右手(4)") for line in output)
+    assert not any("最佳行动：操作" in line for line in output)
+    assert output.count("候选行动评估：") == 3
+
+
+def test_run_game_rank_mode_needs_an_advisor() -> None:
+    with pytest.raises(ValueError):
+        run_game(rank_actions=True)
 
 
 def test_winner_index_detects_zero_life() -> None:
